@@ -589,6 +589,9 @@ int main(int argc, char** argv) {    std::string apk, script, inject, dumpDir = 
 #if defined(__ANDROID__) || defined(CC_IOS)
     SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");                        // landscape only (the manifest / Info.plist says the same)
 #endif
+#ifdef CC_IOS
+    SDL_SetHint(SDL_HINT_AUDIO_CATEGORY, "AVAudioSessionCategoryAmbient");                     // respect the hardware mute switch and allow background audio
+#endif
     if (SDL_Init(initFlags) != 0) { fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError()); return 1; }
 
     bootHost(lib);
@@ -882,7 +885,12 @@ int main(int argc, char** argv) {    std::string apk, script, inject, dumpDir = 
                 const SDL_Rect* dstPtr = nullptr;
 #endif
                 if (qt != gl::texs.end() && !qt->second.px.empty()) {                  // the frame is just the game's picture: scale its texture on the GPU, no CPU drawing
-                    const gl::PendingQuad& q = gl::g_quad; SDL_UpdateTexture(texq, nullptr, qt->second.px.data(), 512 * 4);
+                    const gl::PendingQuad& q = gl::g_quad;
+#ifdef CC_IOS
+                    SDL_Rect upd{0, 0, 384, 256}; SDL_UpdateTexture(texq, &upd, qt->second.px.data(), 512 * 4);
+#else
+                    SDL_UpdateTexture(texq, nullptr, qt->second.px.data(), 512 * 4);
+#endif
                     SDL_Rect src{(int)lroundf(std::min(q.u0, q.u1) * 512), (int)lroundf(std::min(q.v0, q.v1) * 256), 0, 0}; src.w = (int)lroundf(std::max(q.u0, q.u1) * 512) - src.x; src.h = (int)lroundf(std::max(q.v0, q.v1) * 256) - src.y;
                     SDL_SetRenderDrawColor(ren, 0, 0, 0, 255); SDL_RenderClear(ren);
 #ifdef CC_IOS
@@ -906,9 +914,7 @@ int main(int argc, char** argv) {    std::string apk, script, inject, dumpDir = 
             }
 #endif
 #ifdef CC_IOS
-            // On iOS, SDL_RenderPresent with SDL_RENDERER_PRESENTVSYNC paces frames via Metal/CADisplayLink
-            // without blocking UIKit's main RunLoop in sleepUntil() busy-spins.
-            SDL_Delay(1);
+            // On iOS, SDL_RenderPresent with SDL_RENDERER_PRESENTVSYNC paces frames via Metal VSync directly.
 #else
             if (fpsCap > 0) {                                                       // frame limiter: sleep most of the remaining time, spin for the last millisecond
                 nextFrame += perfFreq / fpsCap; Uint64 nc = SDL_GetPerformanceCounter();

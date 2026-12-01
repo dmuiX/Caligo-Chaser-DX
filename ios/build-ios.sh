@@ -45,7 +45,7 @@ cmake -S "$T/SDL2-2.30.9" -B "$T/SDL2-2.30.9/build-ios" -G Ninja \
     >/dev/null
 cmake --build "$T/SDL2-2.30.9/build-ios" -j"$JOBS"
 
-COMMON_FLAGS="-arch arm64 -isysroot $SDK -miphoneos-version-min=$MIN_IOS -O3 -fno-strict-aliasing"
+COMMON_FLAGS="-arch arm64 -isysroot $SDK -miphoneos-version-min=$MIN_IOS -O3 -flto=thin -fno-strict-aliasing"
 
 echo "Compiling stb_vorbis, miniz, ios_bridge, and CaligoChaserDX ..."
 $CC $COMMON_FLAGS -c "$T/stb/stb_vorbis.c" -o "$B/stb_vorbis.o"

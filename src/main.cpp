@@ -512,32 +512,52 @@ int main(int argc, char** argv) {    std::string apk, script, inject, dumpDir = 
     }
 #elif defined(CC_IOS)
     {   // iOS: game files live in the app's Documents folder (visible in the Files app under "On My iPhone -> Caligo Chaser DX").
+        // Also search 1 subfolder deep (e.g. if the user copied "Caligo Chaser v1.0.4/" directly into Documents).
         g_touchUiOn = true; g_hintsMode = -2; fullscreen = true; softFlag = true; gl::g_fastQuad = true; gl::rs = 1.f;
         std::string docs = iosDocumentsPath();
+        std::vector<std::string> candidates = { docs };
+        { std::error_code ec; for (auto& e : std::filesystem::directory_iterator(docs, ec)) if (e.is_directory(ec)) candidates.push_back(e.path().string()); }
+        std::string bnd = iosBundlePath();
+        if (!bnd.empty()) candidates.push_back(bnd);
+
         std::string base = docs;
-        { std::error_code e0; if (!std::filesystem::exists(base + "/Com2uS/com.com2us.caligo/resources.csr", e0)) {
-            std::string bnd = iosBundlePath();
-            if (!bnd.empty() && std::filesystem::exists(bnd + "/Com2uS/com.com2us.caligo/resources.csr", e0)) base = bnd;
-        } }
+        for (const auto& dir : candidates) {
+            std::error_code ec;
+            if (std::filesystem::exists(dir + "/Com2uS/com.com2us.caligo/resources.csr", ec)) { base = dir; break; }
+        }
         g_dataRoot = base;
         g_saveRoot = docs + "/save";
         { std::error_code ec; std::filesystem::create_directories(g_saveRoot, ec); }
-        if (apk.empty()) {
+
+        auto findApkIn = [](const std::string& dir) -> std::string {
             std::error_code ec;
-            for (auto& e : std::filesystem::directory_iterator(base, ec)) {
+            for (auto& e : std::filesystem::directory_iterator(dir, ec)) {
                 std::string ext = e.path().extension().string();
                 for (char& c : ext) c = (char)tolower((unsigned char)c);
-                if (ext == ".apk") { apk = e.path().string(); break; }
+                if (ext == ".apk") return e.path().string();
+            }
+            return "";
+        };
+        if (apk.empty()) apk = findApkIn(base);
+        if (apk.empty()) {
+            for (const auto& dir : candidates) {
+                apk = findApkIn(dir);
+                if (!apk.empty()) break;
             }
         }
         std::error_code ec2;
-        if (apk.empty() || !std::filesystem::exists(g_dataRoot + "/Com2uS/com.com2us.caligo/resources.csr", ec2)) {
-            SDL_Log("iOS missing game files: base=%s apk=%s", base.c_str(), apk.c_str());
-            SDL_ShowSimpleMessageBox(
-                SDL_MESSAGEBOX_INFORMATION,
-                "Caligo Chaser DX",
-                "Game files not found.\n\nOpen the Files app -> On My iPhone -> Caligo Chaser DX and copy:\n- CaligoChaser_1.0.4.apk\n- the Com2uS folder\n\nThen relaunch the app.",
-                nullptr);
+        bool hasData = std::filesystem::exists(g_dataRoot + "/Com2uS/com.com2us.caligo/resources.csr", ec2);
+        if (apk.empty() || !hasData) {
+            SDL_Log("iOS missing game files: docs=%s base=%s apk=%s hasData=%d", docs.c_str(), base.c_str(), apk.c_str(), (int)hasData);
+            SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS);
+            SDL_Window* msgWin = SDL_CreateWindow("Caligo Chaser DX", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 800, 480, SDL_WINDOW_FULLSCREEN | SDL_WINDOW_BORDERLESS);
+            std::string msg = "Game files not found.\n\n";
+            if (apk.empty()) msg += "- Missing: CaligoChaser 1.0.4.apk\n";
+            if (!hasData) msg += "- Missing: Com2uS/com.com2us.caligo/resources.csr\n";
+            msg += "\nOpen the Files app -> On My iPhone -> Caligo Chaser DX and copy the APK and Com2uS folder there, then relaunch.";
+            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "Caligo Chaser DX", msg.c_str(), msgWin);
+            if (msgWin) SDL_DestroyWindow(msgWin);
+            SDL_Quit();
             return 0;
         }
     }

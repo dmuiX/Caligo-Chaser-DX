@@ -810,9 +810,11 @@ int main(int argc, char** argv) {    std::string apk, script, inject, dumpDir = 
                     if (!hasCur || e.tfinger.fingerId != cur) break;
                     if (e.type == SDL_FINGERUP) hasCur = false;
                 }
-                int ww = 1, wh = 1; SDL_GetWindowSize(win, &ww, &wh);
-                int wx = (int)(e.tfinger.x * ww), wy = (int)(e.tfinger.y * wh);
-                float lx, ly; SDL_RenderWindowToLogical(ren, wx, wy, &lx, &ly); lx /= gl::rs; ly /= gl::rs;
+                int ow = 1, oh = 1; SDL_GetRendererOutputSize(ren, &ow, &oh);
+                float sc = std::min((float)ow / gl::fbW, (float)oh / gl::fbH);
+                float vx = (ow - gl::fbW * sc) * 0.5f, vy = (oh - gl::fbH * sc) * 0.5f;
+                float lx = (e.tfinger.x * ow - vx) / sc / gl::rs;
+                float ly = (e.tfinger.y * oh - vy) / sc / gl::rs;
                 if (hud::enabled && hud::active) hud::unmapTouch(lx, ly);
                 g_inDev = ov::MOUSE;
                 if (e.type == SDL_FINGERDOWN) { g_touchUiOn = true; g_touch.down = true; touchEvent(0, lx, ly, now); }

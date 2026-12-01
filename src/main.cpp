@@ -625,7 +625,9 @@ int main(int argc, char** argv) {    std::string apk, script, inject, dumpDir = 
             ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
 #endif
             if (!ren) ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);
+#ifndef CC_IOS
             SDL_RenderSetLogicalSize(ren, gl::fbW, gl::fbH);
+#endif
             SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, gl::forceNearest ? "nearest" : "linear");   // read when the texture is created
             tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, gl::fbW, gl::fbH);
             if (gl::g_fastQuad) texq = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, 512, 256);     // the game's own framebuffer texture, scaled by the GPU (see gl_soft.inc, PendingQuad)
@@ -763,7 +765,11 @@ int main(int argc, char** argv) {    std::string apk, script, inject, dumpDir = 
                 break;
             case SDL_WINDOWEVENT:
                 if (e.window.event == SDL_WINDOWEVENT_SIZE_CHANGED || e.window.event == SDL_WINDOWEVENT_RESIZED || e.window.event == SDL_WINDOWEVENT_LEAVE || e.window.event == SDL_WINDOWEVENT_FOCUS_LOST) releaseAllInput(now);
-                if (e.window.event == SDL_WINDOWEVENT_SIZE_CHANGED || e.window.event == SDL_WINDOWEVENT_RESTORED || e.window.event == SDL_WINDOWEVENT_EXPOSED) { if (ren) SDL_RenderSetLogicalSize(ren, gl::fbW, gl::fbH); }   // re-assert letterboxing after any size change
+                if (e.window.event == SDL_WINDOWEVENT_SIZE_CHANGED || e.window.event == SDL_WINDOWEVENT_RESTORED || e.window.event == SDL_WINDOWEVENT_EXPOSED) {
+#ifndef CC_IOS
+                    if (ren) SDL_RenderSetLogicalSize(ren, gl::fbW, gl::fbH);
+#endif
+                }   // re-assert letterboxing after any size change
                 if (e.window.event == SDL_WINDOWEVENT_FOCUS_LOST && !paused) { paused = true; pauseBGM = snd::g_curBGM; snd::pause(pauseBGM); snd::stopCurrent(false); gamePause(); }
                 else if (e.window.event == SDL_WINDOWEVENT_FOCUS_GAINED && paused) { paused = false; snd::resume(pauseBGM); gameResume(); }
                 break;
@@ -812,9 +818,10 @@ int main(int argc, char** argv) {    std::string apk, script, inject, dumpDir = 
                 }
                 int ow = 1, oh = 1; SDL_GetRendererOutputSize(ren, &ow, &oh);
                 float sc = std::min((float)ow / gl::fbW, (float)oh / gl::fbH);
-                float vx = (ow - gl::fbW * sc) * 0.5f, vy = (oh - gl::fbH * sc) * 0.5f;
-                float lx = (e.tfinger.x * ow - vx) / sc / gl::rs;
-                float ly = (e.tfinger.y * oh - vy) / sc / gl::rs;
+                int dw = std::max(1, (int)lroundf(gl::fbW * sc)), dh = std::max(1, (int)lroundf(gl::fbH * sc));
+                int vx = (ow - dw) / 2, vy = (oh - dh) / 2;
+                float lx = (e.tfinger.x * ow - vx) * (float)gl::fbW / (float)dw / gl::rs;
+                float ly = (e.tfinger.y * oh - vy) * (float)gl::fbH / (float)dh / gl::rs;
                 if (hud::enabled && hud::active) hud::unmapTouch(lx, ly);
                 g_inDev = ov::MOUSE;
                 if (e.type == SDL_FINGERDOWN) { g_touchUiOn = true; g_touch.down = true; touchEvent(0, lx, ly, now); }
@@ -865,16 +872,29 @@ int main(int argc, char** argv) {    std::string apk, script, inject, dumpDir = 
             if (gl::hw::on) gl::hw::present(titleHighlightIndex(), g_hintBm);
             else {
                 auto qt = texq && gl::g_quad.on ? gl::texs.find(gl::g_quad.tex) : gl::texs.end();
+#ifdef CC_IOS
+                int iow = 1, ioh = 1; SDL_GetRendererOutputSize(ren, &iow, &ioh);
+                float isc = std::min((float)iow / gl::fbW, (float)ioh / gl::fbH);
+                int idw = std::max(1, (int)lroundf(gl::fbW * isc)), idh = std::max(1, (int)lroundf(gl::fbH * isc));
+                SDL_Rect iosDst{(iow - idw) / 2, (ioh - idh) / 2, idw, idh};
+                const SDL_Rect* dstPtr = &iosDst;
+#else
+                const SDL_Rect* dstPtr = nullptr;
+#endif
                 if (qt != gl::texs.end() && !qt->second.px.empty()) {                  // the frame is just the game's picture: scale its texture on the GPU, no CPU drawing
                     const gl::PendingQuad& q = gl::g_quad; SDL_UpdateTexture(texq, nullptr, qt->second.px.data(), 512 * 4);
                     SDL_Rect src{(int)lroundf(std::min(q.u0, q.u1) * 512), (int)lroundf(std::min(q.v0, q.v1) * 256), 0, 0}; src.w = (int)lroundf(std::max(q.u0, q.u1) * 512) - src.x; src.h = (int)lroundf(std::max(q.v0, q.v1) * 256) - src.y;
                     SDL_SetRenderDrawColor(ren, 0, 0, 0, 255); SDL_RenderClear(ren);
+#ifdef CC_IOS
+                    bool plain = true;
+#else
                     bool plain = !(hud::enabled && hud::active) && titleHighlightIndex() < 0 && !(g_hintBm && g_hintBm->w > 0);
-                    if (plain) SDL_RenderCopyEx(ren, texq, &src, nullptr, 0, nullptr, (SDL_RendererFlip)((q.u0 > q.u1 ? SDL_FLIP_HORIZONTAL : 0) | (q.v0 > q.v1 ? SDL_FLIP_VERTICAL : 0)));
+#endif
+                    if (plain) SDL_RenderCopyEx(ren, texq, &src, dstPtr, 0, nullptr, (SDL_RendererFlip)((q.u0 > q.u1 ? SDL_FLIP_HORIZONTAL : 0) | (q.v0 > q.v1 ? SDL_FLIP_VERTICAL : 0)));
                     else composeSdl(ren, texq, qt->second, hud::enabled && hud::active, g_hintBm, titleHighlightIndex());
                 } else {
                 SDL_UpdateTexture(tex, nullptr, presentFb().data(), gl::fbW * 4);
-                SDL_SetRenderDrawColor(ren, 0, 0, 0, 255); SDL_RenderClear(ren); SDL_RenderCopy(ren, tex, nullptr, nullptr);
+                SDL_SetRenderDrawColor(ren, 0, 0, 0, 255); SDL_RenderClear(ren); SDL_RenderCopy(ren, tex, nullptr, dstPtr);
                 }
                 SDL_RenderPresent(ren);
             }

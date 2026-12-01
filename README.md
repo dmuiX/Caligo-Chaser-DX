@@ -2,7 +2,7 @@
 
 > **Fork Notice / Credits:** This repository is a fork of [**rubble-za/Caligo-Chaser-DX**](https://github.com/rubble-za/Caligo-Chaser-DX) by [@rubble-za](https://github.com/rubble-za), who created the Caligo Chaser DX port (desktop & Android). This fork adds an **experimental iOS (`.ipa`) port** with a pure C++20 no-JIT ARMv5TE/Thumb interpreter (`-DCC_INTERP`) so it runs on stock iOS devices via Sideloadly without requiring a JIT enabler.
 >
-> **Warning (Untested / Experimental):** The iOS port and its no-JIT ARM interpreter have **not yet been tested on a real iPhone with the original game files**. Expect bugs, missing edge-case instructions, or crashes.
+> **Status (Experimental):** Tested and playable on **iPhone 15 (iOS 27, Sideloadly, no JIT)**. Still experimental — minor bugs or edge cases may remain.
 
 **Caligo Chaser DX** is a "redux" of the Android game **Caligo Chaser** (Com2uS, APK v1.0.4): a desktop, Android, and iOS port for Windows, Linux, Android, and iOS, with touch, controller, keyboard and mouse support.
 

@@ -68,6 +68,11 @@ $CXX $COMMON_FLAGS \
     -Wl,-dead_strip \
     -o "$B/CaligoChaserDX"
 
+# SDL2 2.30.9 uses the UIApplicationDelegate lifecycle (no UIScene). Binaries stamped with SDK >= 27.0
+# trigger a fatal SIGTRAP in iOS 27's UIKitCore (_UIApplicationEvaluateRuntimeIssueForNoSceneLifecycleAdoption).
+# Stamp LC_BUILD_VERSION sdk=18.5 so iOS 27+ runs the app in UIApplicationDelegate compatibility mode.
+xcrun vtool -set-build-version ios "$MIN_IOS" 18.5 -replace -output "$B/CaligoChaserDX" "$B/CaligoChaserDX"
+
 echo "Packaging Payload/CaligoChaserDX.app and CaligoChaserDX-iOS.ipa ..."
 rm -rf "$B/Payload" "$B/CaligoChaserDX-iOS.ipa"
 APP="$B/Payload/CaligoChaserDX.app"

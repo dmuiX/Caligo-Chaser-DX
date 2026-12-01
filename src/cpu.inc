@@ -73,12 +73,14 @@ static uint32_t cpuCall(uint32_t fn, const std::vector<uint32_t>& args, uint32_t
 static uint32_t cpuStackBase() { uint32_t sp = reg(SP); return sp ? sp : STACK_BASE + STACK_SIZE - 64; }
 static uint32_t cpuOuterSp() { return reg(SP); }
 #else
-// =============================== dynarmic backend ===============================
+// =============================== Shared page-table memory (dynarmic & CC_INTERP) ===============================
 #include <array>
+#ifndef CC_INTERP
 #include <dynarmic/interface/A32/a32.h>
 #include <dynarmic/interface/A32/config.h>
-static const uint32_t STUB_STRIDE = 8;                                   // "svc #(0x100 + index)" then "bx lr"
 using DynJit = Dynarmic::A32::Jit;
+#endif
+static const uint32_t STUB_STRIDE = 8;                                   // "svc #(0x100 + index)" then "bx lr"
 
 static std::array<uint8_t*, 1u << 20>* g_pt;                             // page table: guest page -> host page (nullptr = unmapped)
 static void cpuMap(uint32_t base, uint32_t size) {
@@ -106,6 +108,32 @@ static std::string rdstr(uint32_t a, size_t max = 4096) {
 
 static int g_depth = 0;                                                  // number of guest runs in progress (host stubs can call back into the guest)
 static void onSvc(uint32_t swi);
+
+#ifdef CC_INTERP
+// =============================== Pure C++ ARMv5TE/Thumb interpreter (no JIT, iOS) ===============================
+#include "arm_interp.inc"
+static std::vector<std::unique_ptr<arm_interp::Cpu>> g_cpus;
+static arm_interp::Cpu* cpuGet(size_t i) {
+    while (g_cpus.size() <= i) g_cpus.push_back(std::make_unique<arm_interp::Cpu>());
+    return g_cpus[i].get();
+}
+static arm_interp::Cpu* cur() { return cpuGet(g_depth > 0 ? (size_t)g_depth - 1 : 0); }
+static uint32_t reg(int r) { return r == CPSR ? cur()->cpsr : cur()->r[r]; }
+static void setreg(int r, uint32_t v) { if (r == CPSR) cur()->cpsr = v; else cur()->r[r] = v; }
+static void cpuHaltCurrent() { cur()->halted = true; }
+static void cpuClearCaches() {}
+static uint32_t cpuStackBase() { return g_depth == 0 ? (reg(SP) ? reg(SP) : STACK_BASE + STACK_SIZE - 64) : cpuGet((size_t)g_depth - 1)->r[13] - 256; }
+static uint32_t cpuOuterSp() { return reg(SP); }
+static uint32_t cpuCall(uint32_t fn, const std::vector<uint32_t>& args, uint32_t sp) {
+    arm_interp::Cpu* c = cpuGet((size_t)g_depth); g_depth++;
+    for (size_t i = 0; i < args.size() && i < 4; i++) c->r[i] = args[i];
+    c->r[13] = sp; c->r[14] = RET_ADDR; c->r[15] = fn & ~1u; c->cpsr = 0x10u | ((fn & 1u) ? 0x20u : 0u);
+    arm_interp::run(*c);
+    g_depth--;
+    return c->r[0];
+}
+#else
+// =============================== dynarmic backend ===============================
 struct DynCpu : Dynarmic::A32::UserCallbacks {
     std::unique_ptr<DynJit> jit;
     std::uint8_t MemoryRead8(uint32_t a) override { uint8_t v; rdbuf(a, &v, 1); return v; }
@@ -139,6 +167,20 @@ static DynCpu* cpuGet(size_t i) {
 static DynJit* cur() { return cpuGet(g_depth > 0 ? (size_t)g_depth - 1 : 0)->jit.get(); }
 static uint32_t reg(int r) { return r == CPSR ? cur()->Cpsr() : cur()->Regs()[r]; }
 static void setreg(int r, uint32_t v) { if (r == CPSR) cur()->SetCpsr(v); else cur()->Regs()[r] = v; }
+static void cpuHaltCurrent() { cur()->HaltExecution(); }
+static void cpuClearCaches() { for (auto& c : g_cpus) c->jit->ClearCache(); }
+static uint32_t cpuStackBase() { return g_depth == 0 ? (reg(SP) ? reg(SP) : STACK_BASE + STACK_SIZE - 64) : cpuGet((size_t)g_depth - 1)->jit->Regs()[13] - 256; }
+static uint32_t cpuOuterSp() { return reg(SP); }
+static uint32_t cpuCall(uint32_t fn, const std::vector<uint32_t>& args, uint32_t sp) {
+    DynJit* j = cpuGet((size_t)g_depth)->jit.get(); g_depth++;
+    for (size_t i = 0; i < args.size() && i < 4; i++) j->Regs()[i] = args[i];
+    j->Regs()[13] = sp; j->Regs()[14] = RET_ADDR; j->Regs()[15] = fn & ~1u; j->SetCpsr(0x10 | ((fn & 1) ? 0x20u : 0));
+    j->ClearHalt(); j->Run();
+    g_depth--;
+    return j->Regs()[0];
+}
+#endif
+
 [[noreturn]] static void badAccess(const char* what, uint32_t a, int size) {
     fprintf(stderr, "invalid memory %s addr=0x%x size=%d pc=0x%x (lib+0x%x) lr=0x%x\n", what, a, size, reg(PC), reg(PC) - LIB_BASE, reg(LR));
     exit(2);
@@ -157,27 +199,17 @@ static void cpuHookFunction(uint32_t addr, std::function<bool()> fn) {
     uint16_t first = 0; rdbuf(addr & ~1u, &first, 2); if (first != 0xb5f0) die("hooked function does not start with push {r4-r7, lr}");
     uint16_t svc = (uint16_t)(0xdf00 | g_fnHooks.size()); wrbuf(addr & ~1u, &svc, 2);
     g_fnHooks.push_back({addr, std::move(fn)});
-    for (auto& c : g_cpus) c->jit->ClearCache();
+    cpuClearCaches();
 }
 static void onSvc(uint32_t swi) {
     if (swi >= 0x100 && swi < 0x10000) { stubInvoke(swi - 0x100); return; }
-    if (swi == 0xffffff) { cur()->HaltExecution(); return; }
+    if (swi == 0xffffff) { cpuHaltCurrent(); return; }
     if (swi < g_fnHooks.size()) {
         FnHook& h = g_fnHooks[swi];
         if (h.fn()) { uint32_t lr = reg(LR); setreg(PC, lr & ~1u); setreg(CPSR, (reg(CPSR) & ~0x20u) | ((lr & 1) ? 0x20u : 0)); }
         else { uint32_t sp = reg(SP) - 20; wr32(sp, reg(R4)); wr32(sp + 4, reg(R5)); wr32(sp + 8, reg(R6)); wr32(sp + 12, reg(R7)); wr32(sp + 16, reg(LR)); setreg(SP, sp); setreg(PC, (h.addr & ~1u) + 2); }
         return;
     }
-    fprintf(stderr, "dynarmic: unexpected svc #%u at pc=0x%x (lib+0x%x)\n", swi, reg(PC), reg(PC) - LIB_BASE); exit(2);
-}
-static uint32_t cpuStackBase() { return g_depth == 0 ? (reg(SP) ? reg(SP) : STACK_BASE + STACK_SIZE - 64) : cpuGet((size_t)g_depth - 1)->jit->Regs()[13] - 256; }
-static uint32_t cpuOuterSp() { return reg(SP); }
-static uint32_t cpuCall(uint32_t fn, const std::vector<uint32_t>& args, uint32_t sp) {
-    DynJit* j = cpuGet((size_t)g_depth)->jit.get(); g_depth++;
-    for (size_t i = 0; i < args.size() && i < 4; i++) j->Regs()[i] = args[i];
-    j->Regs()[13] = sp; j->Regs()[14] = RET_ADDR; j->Regs()[15] = fn & ~1u; j->SetCpsr(0x10 | ((fn & 1) ? 0x20u : 0));
-    j->ClearHalt(); j->Run();
-    g_depth--;
-    return j->Regs()[0];
+    fprintf(stderr, "cpu: unexpected svc #%u at pc=0x%x (lib+0x%x)\n", swi, reg(PC), reg(PC) - LIB_BASE); exit(2);
 }
 #endif

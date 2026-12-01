@@ -3,12 +3,16 @@
 // Runs the game's original ARM code (read from the user's own APK) inside an emulator, with the Java/Android
 // side re-implemented natively: SDL2 window + input, software GLES1 renderer, audio mixer.
 #include <set>
-#ifndef __ANDROID__
+#if !defined(__ANDROID__) && !defined(CC_IOS)
 #define SDL_MAIN_HANDLED
 #endif
 #include <SDL.h>
-#ifndef __ANDROID__
+#if !defined(__ANDROID__) && !defined(CC_IOS)
 #include <SDL_opengl.h>
+#endif
+#ifdef CC_IOS
+extern "C" const char* iosDocumentsPath();
+extern "C" const char* iosBundlePath();
 #endif
 #include "host.cpp"
 #define STB_IMAGE_IMPLEMENTATION
@@ -66,7 +70,7 @@ static void profileReport() {
 }
 static bool titleMenuShown() { return peekInt("nState") == 4 && peekInt("g_nTitleToMainFra") >= 10; }
 static int titleHighlightIndex() {
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(CC_IOS)
     if (g_inDev != ov::CONTROLLER) return -1;                                   // touch: no selection box; with a controller it shows like on the PC
 #endif
     if (!titleMenuShown()) return -1; int i = peekInt("g_nMenuIndex"); return i >= 0 && i <= 2 ? i : -1; }
@@ -266,7 +270,11 @@ static void touchEvent(int action /*0 down,1 up,2 move*/, float x, float y, int6
     int32_t type = -1; int64_t delay = 0;
     if (action == 0) type = EV_TOUCH;
     else if (action == 2) {
+#ifdef CC_IOS
+        if (g_touch.type == EV_TOUCH || g_touch.type == EV_DRAG) delay = 32;
+#else
         if (g_touch.type == EV_TOUCH || g_touch.type == EV_DRAG) delay = 150;
+#endif
         if (now - g_touch.t > delay && (fabsf(x - g_touch.x) > 3.f || fabsf(y - g_touch.y) > 3.f)) type = EV_DRAG;
     } else if (action == 1) type = EV_RELEASE;
     if (type != -1) { pushEvent(type, (int32_t)lroundf(x), (int32_t)lroundf(y)); g_touch.x = x; g_touch.y = y; g_touch.t = now; g_touch.type = type; }
@@ -506,6 +514,57 @@ int main(int argc, char** argv) {    std::string apk, script, inject, dumpDir = 
         if (apk.empty()) { std::error_code ec; for (auto& e : std::filesystem::directory_iterator(base, ec)) if (e.path().extension() == ".apk") { apk = e.path().string(); break; } }
         std::error_code ec2; if (apk.empty() || !std::filesystem::exists(g_dataRoot + "/Com2uS/com.com2us.caligo/resources.csr", ec2)) { SDL_Log("base=%s apk=%s ec=%s", base.c_str(), apk.c_str(), ec2.message().c_str()); SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Caligo Chaser DX", ("Copy your APK and the Com2uS folder into:\n" + base).c_str(), nullptr); return 1; }
     }
+#elif defined(CC_IOS)
+    {   // iOS: game files live in the app's Documents folder (visible in the Files app under "On My iPhone -> Caligo Chaser DX").
+        // Also search 1 subfolder deep (e.g. if the user copied "Caligo Chaser v1.0.4/" directly into Documents).
+        g_touchUiOn = true; g_hintsMode = -2; fullscreen = true; softFlag = true; gl::g_fastQuad = true; gl::rs = 1.f;
+        std::string docs = iosDocumentsPath();
+        std::vector<std::string> candidates = { docs };
+        { std::error_code ec; for (auto& e : std::filesystem::directory_iterator(docs, ec)) if (e.is_directory(ec)) candidates.push_back(e.path().string()); }
+        std::string bnd = iosBundlePath();
+        if (!bnd.empty()) candidates.push_back(bnd);
+
+        std::string base = docs;
+        for (const auto& dir : candidates) {
+            std::error_code ec;
+            if (std::filesystem::exists(dir + "/Com2uS/com.com2us.caligo/resources.csr", ec)) { base = dir; break; }
+        }
+        g_dataRoot = base;
+        g_saveRoot = docs + "/save";
+        { std::error_code ec; std::filesystem::create_directories(g_saveRoot, ec); }
+
+        auto findApkIn = [](const std::string& dir) -> std::string {
+            std::error_code ec;
+            for (auto& e : std::filesystem::directory_iterator(dir, ec)) {
+                std::string ext = e.path().extension().string();
+                for (char& c : ext) c = (char)tolower((unsigned char)c);
+                if (ext == ".apk") return e.path().string();
+            }
+            return "";
+        };
+        if (apk.empty()) apk = findApkIn(base);
+        if (apk.empty()) {
+            for (const auto& dir : candidates) {
+                apk = findApkIn(dir);
+                if (!apk.empty()) break;
+            }
+        }
+        std::error_code ec2;
+        bool hasData = std::filesystem::exists(g_dataRoot + "/Com2uS/com.com2us.caligo/resources.csr", ec2);
+        if (apk.empty() || !hasData) {
+            SDL_Log("iOS missing game files: docs=%s base=%s apk=%s hasData=%d", docs.c_str(), base.c_str(), apk.c_str(), (int)hasData);
+            SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS);
+            SDL_Window* msgWin = SDL_CreateWindow("Caligo Chaser DX", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 800, 480, SDL_WINDOW_FULLSCREEN | SDL_WINDOW_BORDERLESS);
+            std::string msg = "Game files not found.\n\n";
+            if (apk.empty()) msg += "- Missing: CaligoChaser 1.0.4.apk\n";
+            if (!hasData) msg += "- Missing: Com2uS/com.com2us.caligo/resources.csr\n";
+            msg += "\nOpen the Files app -> On My iPhone -> Caligo Chaser DX and copy the APK and Com2uS folder there, then relaunch.";
+            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "Caligo Chaser DX", msg.c_str(), msgWin);
+            if (msgWin) SDL_DestroyWindow(msgWin);
+            SDL_Quit();
+            return 0;
+        }
+    }
 #endif
     if (apk.empty()) { std::error_code ec; for (auto& e : std::filesystem::directory_iterator(".", ec)) if (e.path().extension() == ".apk") { apk = e.path().string(); break; } }
     if (apk.empty()) { fprintf(stderr, "No APK found. Pass --apk <CaligoChaser.apk> or put it next to this program.\n"); usage(); return 1; }
@@ -515,7 +574,9 @@ int main(int argc, char** argv) {    std::string apk, script, inject, dumpDir = 
         fprintf(stderr, "Game data not found: expected %s/Com2uS/com.com2us.caligo/resources.csr\nPass --data <folder containing Com2uS/>.\n", g_dataRoot.c_str()); return 1;
     }
 
+#if !defined(__ANDROID__) && !defined(CC_IOS)
     SDL_SetMainReady();
+#endif
     bool hl = headless >= 0;
     g_debugState = g_debugState0 = getenv("CC_DEBUG_STATE") != nullptr;
     Uint32 initFlags = SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_EVENTS | SDL_INIT_GAMECONTROLLER;
@@ -524,7 +585,12 @@ int main(int argc, char** argv) {    std::string apk, script, inject, dumpDir = 
     SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");                                             // touches arrive as finger events (one finger = the left button), not as SDL's own fake mouse events
 #ifdef __ANDROID__
     SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");                                        // the Back button is a game key (see below), not "close the app"
-    SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");                        // landscape only (the manifest says the same)
+#endif
+#if defined(__ANDROID__) || defined(CC_IOS)
+    SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");                        // landscape only (the manifest / Info.plist says the same)
+#endif
+#ifdef CC_IOS
+    SDL_SetHint(SDL_HINT_AUDIO_CATEGORY, "AVAudioSessionCategoryAmbient");                     // respect the hardware mute switch and allow background audio
 #endif
     if (SDL_Init(initFlags) != 0) { fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError()); return 1; }
 
@@ -532,7 +598,11 @@ int main(int argc, char** argv) {    std::string apk, script, inject, dumpDir = 
     gl::fbW = gl::vpW = gl::scW = (int)lroundf(g_dispW * gl::rs); gl::fbH = gl::vpH = gl::scH = (int)lroundf(g_dispH * gl::rs); gl::ensureFb();
 
     SDL_Window* win = nullptr; SDL_Renderer* ren = nullptr; SDL_Texture* tex = nullptr; SDL_Texture* texq = nullptr; SDL_AudioDeviceID adev = 0;
+#ifdef CC_IOS
+    const Uint32 winFlags = SDL_WINDOW_FULLSCREEN | SDL_WINDOW_BORDERLESS | SDL_WINDOW_ALLOW_HIGHDPI;
+#else
     const Uint32 winFlags = SDL_WINDOW_RESIZABLE | (fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
+#endif
     if (wantHw) {                                                  // GPU renderer: OpenGL window + offscreen framebuffer; falls back to software if anything is missing
         win = SDL_CreateWindow("Caligo Chaser DX", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, gl::fbW * scale, gl::fbH * scale, winFlags | SDL_WINDOW_OPENGL | (hl ? SDL_WINDOW_HIDDEN : 0));
         if (!win || !gl::hw::init(win)) { if (win) SDL_DestroyWindow(win); win = nullptr; fprintf(stderr, "GPU renderer unavailable, using the software renderer\n"); }
@@ -549,19 +619,25 @@ int main(int argc, char** argv) {    std::string apk, script, inject, dumpDir = 
         if (!win) {
             win = SDL_CreateWindow("Caligo Chaser DX", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, gl::fbW * scale, gl::fbH * scale, winFlags);
             if (!win) { fprintf(stderr, "window: %s\n", SDL_GetError()); return 1; }
-            #ifdef __ANDROID__
+#ifdef __ANDROID__
             SDL_SetThreadPriority(SDL_THREAD_PRIORITY_TIME_CRITICAL);                            // the game thread must not be starved by background work
             ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED);                         // no vsync wait inside Present: it added up to 8 ms per frame on top of the game's 12 ms; the 60 fps limiter paces instead
+#elif defined(CC_IOS)
+            ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
 #else
             ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
 #endif
             if (!ren) ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);
+#ifndef CC_IOS
             SDL_RenderSetLogicalSize(ren, gl::fbW, gl::fbH);
+#endif
             SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, gl::forceNearest ? "nearest" : "linear");   // read when the texture is created
             tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, gl::fbW, gl::fbH);
             if (gl::g_fastQuad) texq = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, 512, 256);     // the game's own framebuffer texture, scaled by the GPU (see gl_soft.inc, PendingQuad)
         }
+#if !defined(__ANDROID__) && !defined(CC_IOS)
         setWindowIconFromApk(win);
+#endif
         SDL_AudioSpec want{}, have{}; want.freq = 44100; want.format = AUDIO_S16SYS; want.channels = 2; want.samples = 1024; want.callback = audioCallback;
         adev = SDL_OpenAudioDevice(nullptr, 0, &want, &have, 0);
         if (adev) { audio::devRate = have.freq; SDL_PauseAudioDevice(adev, 0); } else fprintf(stderr, "audio unavailable: %s\n", SDL_GetError());
@@ -682,10 +758,21 @@ int main(int argc, char** argv) {    std::string apk, script, inject, dumpDir = 
         }
         while (SDL_PollEvent(&e)) {
             switch (e.type) {
-            case SDL_QUIT: running = false; break;
+            case SDL_QUIT: case SDL_APP_TERMINATING: running = false; break;
+            case SDL_APP_WILLENTERBACKGROUND:
+                releaseAllInput(now);
+                if (!paused) { paused = true; pauseBGM = snd::g_curBGM; snd::pause(pauseBGM); snd::stopCurrent(false); gamePause(); }
+                break;
+            case SDL_APP_DIDENTERFOREGROUND:
+                if (paused) { paused = false; snd::resume(pauseBGM); gameResume(); }
+                break;
             case SDL_WINDOWEVENT:
                 if (e.window.event == SDL_WINDOWEVENT_SIZE_CHANGED || e.window.event == SDL_WINDOWEVENT_RESIZED || e.window.event == SDL_WINDOWEVENT_LEAVE || e.window.event == SDL_WINDOWEVENT_FOCUS_LOST) releaseAllInput(now);
-                if (e.window.event == SDL_WINDOWEVENT_SIZE_CHANGED || e.window.event == SDL_WINDOWEVENT_RESTORED || e.window.event == SDL_WINDOWEVENT_EXPOSED) { if (ren) SDL_RenderSetLogicalSize(ren, gl::fbW, gl::fbH); }   // re-assert letterboxing after any size change
+                if (e.window.event == SDL_WINDOWEVENT_SIZE_CHANGED || e.window.event == SDL_WINDOWEVENT_RESTORED || e.window.event == SDL_WINDOWEVENT_EXPOSED) {
+#ifndef CC_IOS
+                    if (ren) SDL_RenderSetLogicalSize(ren, gl::fbW, gl::fbH);
+#endif
+                }   // re-assert letterboxing after any size change
                 if (e.window.event == SDL_WINDOWEVENT_FOCUS_LOST && !paused) { paused = true; pauseBGM = snd::g_curBGM; snd::pause(pauseBGM); snd::stopCurrent(false); gamePause(); }
                 else if (e.window.event == SDL_WINDOWEVENT_FOCUS_GAINED && paused) { paused = false; snd::resume(pauseBGM); gameResume(); }
                 break;
@@ -719,13 +806,43 @@ int main(int argc, char** argv) {    std::string apk, script, inject, dumpDir = 
                 inputKey(gk, e.type == SDL_KEYDOWN);
                 break; }
             case SDL_FINGERDOWN: case SDL_FINGERUP: case SDL_FINGERMOTION: {                        // phone: one finger acts as the left mouse button (the game only knows one touch). SDL's own touch-to-mouse events are switched off: this phone also sent stray motion events at (0,0)
+#ifdef CC_IOS
+                static bool hasCur = false; static SDL_FingerID cur = 0;
+                if (e.type == SDL_FINGERDOWN) {
+                    if (!g_touch.down) hasCur = false;
+                    if (hasCur && cur != e.tfinger.fingerId) {
+                        // New finger while old finger wasn't lifted: ignore secondary finger
+                        break;
+                    }
+                    hasCur = true; cur = e.tfinger.fingerId;
+                } else {
+                    if (!hasCur || e.tfinger.fingerId != cur) break;
+                    if (e.type == SDL_FINGERUP) hasCur = false;
+                }
+                int ow = 1, oh = 1; SDL_GetRendererOutputSize(ren, &ow, &oh);
+                float sc = std::min((float)ow / gl::fbW, (float)oh / gl::fbH);
+                int dw = std::max(1, (int)lroundf(gl::fbW * sc)), dh = std::max(1, (int)lroundf(gl::fbH * sc));
+                int vx = (ow - dw) / 2, vy = (oh - dh) / 2;
+                float lx = (e.tfinger.x * ow - vx) * (float)gl::fbW / (float)dw / gl::rs;
+                float ly = (e.tfinger.y * oh - vy) * (float)gl::fbH / (float)dh / gl::rs;
+                if (hud::enabled && hud::active) hud::unmapTouch(lx, ly);
+                g_inDev = ov::MOUSE;
+                if (e.type == SDL_FINGERDOWN) { g_touchUiOn = true; g_touch.down = true; touchEvent(0, lx, ly, now); }
+                else if (e.type == SDL_FINGERUP) { if (g_touch.down) { g_touch.down = false; touchEvent(1, lx, ly, now); } }
+                else if (g_touch.down) touchEvent(2, lx, ly, now);
+                break;
+#else
                 static SDL_FingerID cur = -1; if (e.type == SDL_FINGERDOWN && cur == -1) cur = e.tfinger.fingerId; if (e.tfinger.fingerId != cur) break; if (e.type == SDL_FINGERUP) cur = -1;
                 int ww = 1, wh = 1; SDL_GetWindowSize(win, &ww, &wh); SDL_Event m{}; m.type = e.type == SDL_FINGERDOWN ? SDL_MOUSEBUTTONDOWN : e.type == SDL_FINGERUP ? SDL_MOUSEBUTTONUP : SDL_MOUSEMOTION;
                 int px = (int)(e.tfinger.x * ww), py = (int)(e.tfinger.y * wh);
+#ifdef __ANDROID__
                 { SDL_Rect db{}; if (SDL_GetDisplayBounds(0, &db) == 0 && db.w > ww) { float q = ww / (float)db.w; px = (int)(ww * .5f + (px - ww * .5f) * powf(q, 3.2f)); } }          // this phone reports finger positions across the full display width (cutout included) while the window is narrower: pull them back toward the centre by that ratio
+#endif
 
                 if (m.type == SDL_MOUSEMOTION) { m.motion.x = px; m.motion.y = py; m.motion.xrel = 99; } else { m.button.button = SDL_BUTTON_LEFT; m.button.x = px; m.button.y = py; }
-                SDL_PushEvent(&m); break; }
+                SDL_PushEvent(&m); break;
+#endif
+            }
             case SDL_MOUSEBUTTONDOWN: case SDL_MOUSEBUTTONUP: case SDL_MOUSEMOTION: {
                 if (e.type == SDL_MOUSEMOTION ? abs(e.motion.xrel) + abs(e.motion.yrel) >= 4 : true) g_inDev = ov::MOUSE;      // clicks and real movement, not a resting cursor
                 if (e.type != SDL_MOUSEMOTION && e.button.button == SDL_BUTTON_RIGHT) { inputKey(73, e.type == SDL_MOUSEBUTTONDOWN); break; }   // right click = Back
@@ -743,7 +860,7 @@ int main(int argc, char** argv) {    std::string apk, script, inject, dumpDir = 
 #ifdef __ANDROID__
             Uint64 pc0 = SDL_GetPerformanceCounter(); double dr0 = gl::drawSeconds;
 #endif
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(CC_IOS)
             g_hintsMode = g_inDev == ov::CONTROLLER ? -1 : -2;                                      // a phone shows button hints only for a controller
 #endif
             g_hideTouchUi = !(g_touchUiOn || g_touchUiForce);                                       // a click or a touch brings the on-screen buttons back, a key or a controller hides them (the layout itself never changes)
@@ -758,16 +875,34 @@ int main(int argc, char** argv) {    std::string apk, script, inject, dumpDir = 
             if (gl::hw::on) gl::hw::present(titleHighlightIndex(), g_hintBm);
             else {
                 auto qt = texq && gl::g_quad.on ? gl::texs.find(gl::g_quad.tex) : gl::texs.end();
+#ifdef CC_IOS
+                int iow = 1, ioh = 1; SDL_GetRendererOutputSize(ren, &iow, &ioh);
+                float isc = std::min((float)iow / gl::fbW, (float)ioh / gl::fbH);
+                int idw = std::max(1, (int)lroundf(gl::fbW * isc)), idh = std::max(1, (int)lroundf(gl::fbH * isc));
+                SDL_Rect iosDst{(iow - idw) / 2, (ioh - idh) / 2, idw, idh};
+                const SDL_Rect* dstPtr = &iosDst;
+#else
+                const SDL_Rect* dstPtr = nullptr;
+#endif
                 if (qt != gl::texs.end() && !qt->second.px.empty()) {                  // the frame is just the game's picture: scale its texture on the GPU, no CPU drawing
-                    const gl::PendingQuad& q = gl::g_quad; SDL_UpdateTexture(texq, nullptr, qt->second.px.data(), 512 * 4);
+                    const gl::PendingQuad& q = gl::g_quad;
+#ifdef CC_IOS
+                    SDL_Rect upd{0, 0, 384, 256}; SDL_UpdateTexture(texq, &upd, qt->second.px.data(), 512 * 4);
+#else
+                    SDL_UpdateTexture(texq, nullptr, qt->second.px.data(), 512 * 4);
+#endif
                     SDL_Rect src{(int)lroundf(std::min(q.u0, q.u1) * 512), (int)lroundf(std::min(q.v0, q.v1) * 256), 0, 0}; src.w = (int)lroundf(std::max(q.u0, q.u1) * 512) - src.x; src.h = (int)lroundf(std::max(q.v0, q.v1) * 256) - src.y;
                     SDL_SetRenderDrawColor(ren, 0, 0, 0, 255); SDL_RenderClear(ren);
+#ifdef CC_IOS
+                    bool plain = true;
+#else
                     bool plain = !(hud::enabled && hud::active) && titleHighlightIndex() < 0 && !(g_hintBm && g_hintBm->w > 0);
-                    if (plain) SDL_RenderCopyEx(ren, texq, &src, nullptr, 0, nullptr, (SDL_RendererFlip)((q.u0 > q.u1 ? SDL_FLIP_HORIZONTAL : 0) | (q.v0 > q.v1 ? SDL_FLIP_VERTICAL : 0)));
+#endif
+                    if (plain) SDL_RenderCopyEx(ren, texq, &src, dstPtr, 0, nullptr, (SDL_RendererFlip)((q.u0 > q.u1 ? SDL_FLIP_HORIZONTAL : 0) | (q.v0 > q.v1 ? SDL_FLIP_VERTICAL : 0)));
                     else composeSdl(ren, texq, qt->second, hud::enabled && hud::active, g_hintBm, titleHighlightIndex());
                 } else {
                 SDL_UpdateTexture(tex, nullptr, presentFb().data(), gl::fbW * 4);
-                SDL_SetRenderDrawColor(ren, 0, 0, 0, 255); SDL_RenderClear(ren); SDL_RenderCopy(ren, tex, nullptr, nullptr);
+                SDL_SetRenderDrawColor(ren, 0, 0, 0, 255); SDL_RenderClear(ren); SDL_RenderCopy(ren, tex, nullptr, dstPtr);
                 }
                 SDL_RenderPresent(ren);
             }
@@ -778,11 +913,15 @@ int main(int argc, char** argv) {    std::string apk, script, inject, dumpDir = 
                 if (++n == 120) { SDL_Log("perf: game %.1f ms (draw %.1f), present %.1f ms, worst %.1f ms, %d slow", aG / n, aD / n, aP / n, mx, slow); aG = aD = aP = mx = 0; n = slow = 0; }
             }
 #endif
+#ifdef CC_IOS
+            // On iOS, SDL_RenderPresent with SDL_RENDERER_PRESENTVSYNC paces frames via Metal VSync directly.
+#else
             if (fpsCap > 0) {                                                       // frame limiter: sleep most of the remaining time, spin for the last millisecond
                 nextFrame += perfFreq / fpsCap; Uint64 nc = SDL_GetPerformanceCounter();
                 if (nc > nextFrame + perfFreq / 20) nextFrame = nc;                  // fell far behind (stall, window drag): don't try to catch up
                 else sleepUntil(nextFrame, perfFreq);
             } else SDL_Delay(1);
+#endif
         } else { SDL_Delay(50); nextFrame = SDL_GetPerformanceCounter(); }
     }
     if (runSeconds > 0) fprintf(stderr, "self-test: %llu frames in %.1fs (%.1f fps)\n", (unsigned long long)frameCount, runSeconds, frameCount / runSeconds);

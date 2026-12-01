@@ -270,7 +270,11 @@ static void touchEvent(int action /*0 down,1 up,2 move*/, float x, float y, int6
     int32_t type = -1; int64_t delay = 0;
     if (action == 0) type = EV_TOUCH;
     else if (action == 2) {
+#ifdef CC_IOS
+        if (g_touch.type == EV_TOUCH || g_touch.type == EV_DRAG) delay = 32;
+#else
         if (g_touch.type == EV_TOUCH || g_touch.type == EV_DRAG) delay = 150;
+#endif
         if (now - g_touch.t > delay && (fabsf(x - g_touch.x) > 3.f || fabsf(y - g_touch.y) > 3.f)) type = EV_DRAG;
     } else if (action == 1) type = EV_RELEASE;
     if (type != -1) { pushEvent(type, (int32_t)lroundf(x), (int32_t)lroundf(y)); g_touch.x = x; g_touch.y = y; g_touch.t = now; g_touch.type = type; }
@@ -612,9 +616,11 @@ int main(int argc, char** argv) {    std::string apk, script, inject, dumpDir = 
         if (!win) {
             win = SDL_CreateWindow("Caligo Chaser DX", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, gl::fbW * scale, gl::fbH * scale, winFlags);
             if (!win) { fprintf(stderr, "window: %s\n", SDL_GetError()); return 1; }
-            #if defined(__ANDROID__) || defined(CC_IOS)
+#ifdef __ANDROID__
             SDL_SetThreadPriority(SDL_THREAD_PRIORITY_TIME_CRITICAL);                            // the game thread must not be starved by background work
             ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED);                         // no vsync wait inside Present: it added up to 8 ms per frame on top of the game's 12 ms; the 60 fps limiter paces instead
+#elif defined(CC_IOS)
+            ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
 #else
             ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
 #endif
@@ -791,6 +797,29 @@ int main(int argc, char** argv) {    std::string apk, script, inject, dumpDir = 
                 inputKey(gk, e.type == SDL_KEYDOWN);
                 break; }
             case SDL_FINGERDOWN: case SDL_FINGERUP: case SDL_FINGERMOTION: {                        // phone: one finger acts as the left mouse button (the game only knows one touch). SDL's own touch-to-mouse events are switched off: this phone also sent stray motion events at (0,0)
+#ifdef CC_IOS
+                static bool hasCur = false; static SDL_FingerID cur = 0;
+                if (e.type == SDL_FINGERDOWN) {
+                    if (!g_touch.down) hasCur = false;
+                    if (hasCur && cur != e.tfinger.fingerId) {
+                        // New finger while old finger wasn't lifted: ignore secondary finger
+                        break;
+                    }
+                    hasCur = true; cur = e.tfinger.fingerId;
+                } else {
+                    if (!hasCur || e.tfinger.fingerId != cur) break;
+                    if (e.type == SDL_FINGERUP) hasCur = false;
+                }
+                int ww = 1, wh = 1; SDL_GetWindowSize(win, &ww, &wh);
+                int wx = (int)(e.tfinger.x * ww), wy = (int)(e.tfinger.y * wh);
+                float lx, ly; SDL_RenderWindowToLogical(ren, wx, wy, &lx, &ly); lx /= gl::rs; ly /= gl::rs;
+                if (hud::enabled && hud::active) hud::unmapTouch(lx, ly);
+                g_inDev = ov::MOUSE;
+                if (e.type == SDL_FINGERDOWN) { g_touchUiOn = true; g_touch.down = true; touchEvent(0, lx, ly, now); }
+                else if (e.type == SDL_FINGERUP) { if (g_touch.down) { g_touch.down = false; touchEvent(1, lx, ly, now); } }
+                else if (g_touch.down) touchEvent(2, lx, ly, now);
+                break;
+#else
                 static SDL_FingerID cur = -1; if (e.type == SDL_FINGERDOWN && cur == -1) cur = e.tfinger.fingerId; if (e.tfinger.fingerId != cur) break; if (e.type == SDL_FINGERUP) cur = -1;
                 int ww = 1, wh = 1; SDL_GetWindowSize(win, &ww, &wh); SDL_Event m{}; m.type = e.type == SDL_FINGERDOWN ? SDL_MOUSEBUTTONDOWN : e.type == SDL_FINGERUP ? SDL_MOUSEBUTTONUP : SDL_MOUSEMOTION;
                 int px = (int)(e.tfinger.x * ww), py = (int)(e.tfinger.y * wh);
@@ -799,7 +828,9 @@ int main(int argc, char** argv) {    std::string apk, script, inject, dumpDir = 
 #endif
 
                 if (m.type == SDL_MOUSEMOTION) { m.motion.x = px; m.motion.y = py; m.motion.xrel = 99; } else { m.button.button = SDL_BUTTON_LEFT; m.button.x = px; m.button.y = py; }
-                SDL_PushEvent(&m); break; }
+                SDL_PushEvent(&m); break;
+#endif
+            }
             case SDL_MOUSEBUTTONDOWN: case SDL_MOUSEBUTTONUP: case SDL_MOUSEMOTION: {
                 if (e.type == SDL_MOUSEMOTION ? abs(e.motion.xrel) + abs(e.motion.yrel) >= 4 : true) g_inDev = ov::MOUSE;      // clicks and real movement, not a resting cursor
                 if (e.type != SDL_MOUSEMOTION && e.button.button == SDL_BUTTON_RIGHT) { inputKey(73, e.type == SDL_MOUSEBUTTONDOWN); break; }   // right click = Back
@@ -852,11 +883,17 @@ int main(int argc, char** argv) {    std::string apk, script, inject, dumpDir = 
                 if (++n == 120) { SDL_Log("perf: game %.1f ms (draw %.1f), present %.1f ms, worst %.1f ms, %d slow", aG / n, aD / n, aP / n, mx, slow); aG = aD = aP = mx = 0; n = slow = 0; }
             }
 #endif
+#ifdef CC_IOS
+            // On iOS, SDL_RenderPresent with SDL_RENDERER_PRESENTVSYNC paces frames via Metal/CADisplayLink
+            // without blocking UIKit's main RunLoop in sleepUntil() busy-spins.
+            SDL_Delay(1);
+#else
             if (fpsCap > 0) {                                                       // frame limiter: sleep most of the remaining time, spin for the last millisecond
                 nextFrame += perfFreq / fpsCap; Uint64 nc = SDL_GetPerformanceCounter();
                 if (nc > nextFrame + perfFreq / 20) nextFrame = nc;                  // fell far behind (stall, window drag): don't try to catch up
                 else sleepUntil(nextFrame, perfFreq);
             } else SDL_Delay(1);
+#endif
         } else { SDL_Delay(50); nextFrame = SDL_GetPerformanceCounter(); }
     }
     if (runSeconds > 0) fprintf(stderr, "self-test: %llu frames in %.1fs (%.1f fps)\n", (unsigned long long)frameCount, runSeconds, frameCount / runSeconds);

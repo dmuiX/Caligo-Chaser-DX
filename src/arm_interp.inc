@@ -837,13 +837,18 @@ static inline void execThumb(Cpu& cpu, uint32_t pc, uint16_t insn) {
 
 static void run(Cpu& cpu) {
     cpu.halted = false;
+    uint8_t* const* const pt = g_pt->data();
     while (!cpu.halted) {
         uint32_t pc = cpu.r[15];
+        uint8_t* page = pt[pc >> 12];
+        if (__builtin_expect(!page, 0)) badAccess("fetch", pc, 4);
         if (cpu.cpsr & FLAG_T) {
-            uint16_t insn = memRd16(pc);
+            uint16_t insn;
+            memcpy(&insn, page + (pc & 0xfffu), 2);
             execThumb(cpu, pc, insn);
         } else {
-            uint32_t insn = memRd32(pc);
+            uint32_t insn;
+            memcpy(&insn, page + (pc & 0xfffu), 4);
             execArm(cpu, pc, insn);
         }
     }

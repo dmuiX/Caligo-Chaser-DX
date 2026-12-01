@@ -1,8 +1,10 @@
 # Caligo Chaser DX
 
-**Caligo Chaser DX** is a "redux" of the Android game **Caligo Chaser** (Com2uS, APK v1.0.4): a desktop and Android port for Windows (and Linux, Android), with controller, keyboard and mouse support.
+> **Fork Notice / Credits:** This repository is a fork of [**rubble-za/Caligo-Chaser-DX**](https://github.com/rubble-za/Caligo-Chaser-DX) by [@rubble-za](https://github.com/rubble-za), who created the Caligo Chaser DX port (desktop & Android). This fork adds an **iOS (`.ipa`) port** with a pure C++20 no-JIT ARMv5TE/Thumb interpreter (`-DCC_INTERP`) so it runs on stock iOS devices via Sideloadly without requiring a JIT enabler.
 
-It is not a rewrite. The original game code is read from **your own copy of the APK** and run through a JIT compiler (dynarmic), while the Android side (window, input, sound, timers, save files) is re-implemented natively. The game's OpenGL ES 1 calls are replayed through desktop OpenGL on your graphics card (with a built-in software renderer as automatic fallback, or `--soft`), and SDL2 provides the window and input.
+**Caligo Chaser DX** is a "redux" of the Android game **Caligo Chaser** (Com2uS, APK v1.0.4): a desktop, Android, and iOS port for Windows, Linux, Android, and iOS, with touch, controller, keyboard and mouse support.
+
+It is not a rewrite. The original game code is read from **your own copy of the APK** and run through a JIT compiler (`dynarmic` on desktop/Android) or a built-in no-JIT ARMv5TE/Thumb interpreter (`-DCC_INTERP` on iOS), while the Android side (window, input, sound, timers, save files) is re-implemented natively. The game's OpenGL ES 1 calls are replayed through desktop OpenGL on your graphics card (with a built-in software renderer as automatic fallback, or `--soft`), and SDL2 provides the window and input (via Metal on iOS).
 
 ## You must bring your own game files
 
@@ -34,6 +36,16 @@ Windows (native, needs only Git for Windows): `powershell -ExecutionPolicy Bypas
 Android (arm64, phones with Android 7+): see `android/` - `android\build-android.ps1` builds a debug APK (needs the JDK 17, Android SDK + NDK 26, Gradle). The app asks for your own game APK and Com2uS folder on first launch; `android\build-android.ps1 -IconFromApk "<your APK>"` gives the app the original game's launcher icon (otherwise it uses a neutral built-in one); `android\build-bundled.ps1` can build a private test APK that carries them (never share that one).
 Linux (x86-64 and arm64): `./build-linux.sh` (needs clang or g++, cmake, ninja, git and the SDL2 build dependencies listed at the top of the script; fetches dynarmic, Boost headers, SDL2, miniz and stb; `CC_UNICORN=1` selects the older, slower Unicorn backend). Releases ship as an AppImage (`packaging/linux/`, built by `.github/workflows/linux.yml`) that asks for your APK and Com2uS folder on first run and copies them to `~/.local/share/CaligoChaserDX/`.
 Windows (cross-compiled from Linux with llvm-mingw): `./build-windows-from-linux.sh`.
+iOS (arm64, iOS 14+, **no JIT required**): `./ios/build-ios.sh` on macOS (needs Xcode with the iOS SDK, CMake, Ninja, Python 3). It builds SDL2 statically for iOS (`arm64`, Metal backend) and compiles `CaligoChaserDX` with `-DCC_IOS -DCC_INTERP` (pure C++ ARMv5TE/Thumb interpreter in `src/arm_interp.inc`) into `build-ios/CaligoChaserDX-iOS.ipa`.
+
+### Installing & Running on iOS (Sideloadly / AltStore / SideStore)
+
+1. Download `CaligoChaserDX-iOS.ipa` from GitHub Releases (or build it with `./ios/build-ios.sh`).
+2. Sideload the `.ipa` onto your iPhone/iPad using **Sideloadly** (no JIT enabler needed).
+3. Launch the app once so iOS creates its Documents folder, then open the iOS **Files** app → **On My iPhone** → **Caligo Chaser DX** and copy in:
+   - `CaligoChaser_1.0.4.apk`
+   - the `Com2uS` data folder (`Com2uS/com.com2us.caligo/resources.csr` + sound files)
+4. Relaunch **Caligo Chaser DX** and play (supports on-screen touch controls and Bluetooth/MFi/Xbox/PlayStation controllers). Saves are stored in `save/` inside the same folder.
 
 Prebuilt binaries, if provided, are attached to GitHub Releases rather than committed.
 

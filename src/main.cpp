@@ -3,12 +3,16 @@
 // Runs the game's original ARM code (read from the user's own APK) inside an emulator, with the Java/Android
 // side re-implemented natively: SDL2 window + input, software GLES1 renderer, audio mixer.
 #include <set>
-#ifndef __ANDROID__
+#if !defined(__ANDROID__) && !defined(CC_IOS)
 #define SDL_MAIN_HANDLED
 #endif
 #include <SDL.h>
-#ifndef __ANDROID__
+#if !defined(__ANDROID__) && !defined(CC_IOS)
 #include <SDL_opengl.h>
+#endif
+#ifdef CC_IOS
+extern "C" const char* iosDocumentsPath();
+extern "C" const char* iosBundlePath();
 #endif
 #include "host.cpp"
 #define STB_IMAGE_IMPLEMENTATION
@@ -66,7 +70,7 @@ static void profileReport() {
 }
 static bool titleMenuShown() { return peekInt("nState") == 4 && peekInt("g_nTitleToMainFra") >= 10; }
 static int titleHighlightIndex() {
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(CC_IOS)
     if (g_inDev != ov::CONTROLLER) return -1;                                   // touch: no selection box; with a controller it shows like on the PC
 #endif
     if (!titleMenuShown()) return -1; int i = peekInt("g_nMenuIndex"); return i >= 0 && i <= 2 ? i : -1; }
@@ -506,6 +510,37 @@ int main(int argc, char** argv) {    std::string apk, script, inject, dumpDir = 
         if (apk.empty()) { std::error_code ec; for (auto& e : std::filesystem::directory_iterator(base, ec)) if (e.path().extension() == ".apk") { apk = e.path().string(); break; } }
         std::error_code ec2; if (apk.empty() || !std::filesystem::exists(g_dataRoot + "/Com2uS/com.com2us.caligo/resources.csr", ec2)) { SDL_Log("base=%s apk=%s ec=%s", base.c_str(), apk.c_str(), ec2.message().c_str()); SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Caligo Chaser DX", ("Copy your APK and the Com2uS folder into:\n" + base).c_str(), nullptr); return 1; }
     }
+#elif defined(CC_IOS)
+    {   // iOS: game files live in the app's Documents folder (visible in the Files app under "On My iPhone -> Caligo Chaser DX").
+        g_touchUiOn = true; g_hintsMode = -2; fullscreen = true; softFlag = true; gl::g_fastQuad = true; gl::rs = 1.f;
+        std::string docs = iosDocumentsPath();
+        std::string base = docs;
+        { std::error_code e0; if (!std::filesystem::exists(base + "/Com2uS/com.com2us.caligo/resources.csr", e0)) {
+            std::string bnd = iosBundlePath();
+            if (!bnd.empty() && std::filesystem::exists(bnd + "/Com2uS/com.com2us.caligo/resources.csr", e0)) base = bnd;
+        } }
+        g_dataRoot = base;
+        g_saveRoot = docs + "/save";
+        { std::error_code ec; std::filesystem::create_directories(g_saveRoot, ec); }
+        if (apk.empty()) {
+            std::error_code ec;
+            for (auto& e : std::filesystem::directory_iterator(base, ec)) {
+                std::string ext = e.path().extension().string();
+                for (char& c : ext) c = (char)tolower((unsigned char)c);
+                if (ext == ".apk") { apk = e.path().string(); break; }
+            }
+        }
+        std::error_code ec2;
+        if (apk.empty() || !std::filesystem::exists(g_dataRoot + "/Com2uS/com.com2us.caligo/resources.csr", ec2)) {
+            SDL_Log("iOS missing game files: base=%s apk=%s", base.c_str(), apk.c_str());
+            SDL_ShowSimpleMessageBox(
+                SDL_MESSAGEBOX_INFORMATION,
+                "Caligo Chaser DX",
+                "Game files not found.\n\nOpen the Files app -> On My iPhone -> Caligo Chaser DX and copy:\n- CaligoChaser_1.0.4.apk\n- the Com2uS folder\n\nThen relaunch the app.",
+                nullptr);
+            return 0;
+        }
+    }
 #endif
     if (apk.empty()) { std::error_code ec; for (auto& e : std::filesystem::directory_iterator(".", ec)) if (e.path().extension() == ".apk") { apk = e.path().string(); break; } }
     if (apk.empty()) { fprintf(stderr, "No APK found. Pass --apk <CaligoChaser.apk> or put it next to this program.\n"); usage(); return 1; }
@@ -515,7 +550,9 @@ int main(int argc, char** argv) {    std::string apk, script, inject, dumpDir = 
         fprintf(stderr, "Game data not found: expected %s/Com2uS/com.com2us.caligo/resources.csr\nPass --data <folder containing Com2uS/>.\n", g_dataRoot.c_str()); return 1;
     }
 
+#if !defined(__ANDROID__) && !defined(CC_IOS)
     SDL_SetMainReady();
+#endif
     bool hl = headless >= 0;
     g_debugState = g_debugState0 = getenv("CC_DEBUG_STATE") != nullptr;
     Uint32 initFlags = SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_EVENTS | SDL_INIT_GAMECONTROLLER;
@@ -524,7 +561,9 @@ int main(int argc, char** argv) {    std::string apk, script, inject, dumpDir = 
     SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");                                             // touches arrive as finger events (one finger = the left button), not as SDL's own fake mouse events
 #ifdef __ANDROID__
     SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");                                        // the Back button is a game key (see below), not "close the app"
-    SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");                        // landscape only (the manifest says the same)
+#endif
+#if defined(__ANDROID__) || defined(CC_IOS)
+    SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");                        // landscape only (the manifest / Info.plist says the same)
 #endif
     if (SDL_Init(initFlags) != 0) { fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError()); return 1; }
 
@@ -532,7 +571,11 @@ int main(int argc, char** argv) {    std::string apk, script, inject, dumpDir = 
     gl::fbW = gl::vpW = gl::scW = (int)lroundf(g_dispW * gl::rs); gl::fbH = gl::vpH = gl::scH = (int)lroundf(g_dispH * gl::rs); gl::ensureFb();
 
     SDL_Window* win = nullptr; SDL_Renderer* ren = nullptr; SDL_Texture* tex = nullptr; SDL_Texture* texq = nullptr; SDL_AudioDeviceID adev = 0;
+#ifdef CC_IOS
+    const Uint32 winFlags = SDL_WINDOW_FULLSCREEN | SDL_WINDOW_BORDERLESS | SDL_WINDOW_ALLOW_HIGHDPI;
+#else
     const Uint32 winFlags = SDL_WINDOW_RESIZABLE | (fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
+#endif
     if (wantHw) {                                                  // GPU renderer: OpenGL window + offscreen framebuffer; falls back to software if anything is missing
         win = SDL_CreateWindow("Caligo Chaser DX", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, gl::fbW * scale, gl::fbH * scale, winFlags | SDL_WINDOW_OPENGL | (hl ? SDL_WINDOW_HIDDEN : 0));
         if (!win || !gl::hw::init(win)) { if (win) SDL_DestroyWindow(win); win = nullptr; fprintf(stderr, "GPU renderer unavailable, using the software renderer\n"); }
@@ -549,7 +592,7 @@ int main(int argc, char** argv) {    std::string apk, script, inject, dumpDir = 
         if (!win) {
             win = SDL_CreateWindow("Caligo Chaser DX", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, gl::fbW * scale, gl::fbH * scale, winFlags);
             if (!win) { fprintf(stderr, "window: %s\n", SDL_GetError()); return 1; }
-            #ifdef __ANDROID__
+            #if defined(__ANDROID__) || defined(CC_IOS)
             SDL_SetThreadPriority(SDL_THREAD_PRIORITY_TIME_CRITICAL);                            // the game thread must not be starved by background work
             ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED);                         // no vsync wait inside Present: it added up to 8 ms per frame on top of the game's 12 ms; the 60 fps limiter paces instead
 #else
@@ -561,7 +604,9 @@ int main(int argc, char** argv) {    std::string apk, script, inject, dumpDir = 
             tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, gl::fbW, gl::fbH);
             if (gl::g_fastQuad) texq = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, 512, 256);     // the game's own framebuffer texture, scaled by the GPU (see gl_soft.inc, PendingQuad)
         }
+#if !defined(__ANDROID__) && !defined(CC_IOS)
         setWindowIconFromApk(win);
+#endif
         SDL_AudioSpec want{}, have{}; want.freq = 44100; want.format = AUDIO_S16SYS; want.channels = 2; want.samples = 1024; want.callback = audioCallback;
         adev = SDL_OpenAudioDevice(nullptr, 0, &want, &have, 0);
         if (adev) { audio::devRate = have.freq; SDL_PauseAudioDevice(adev, 0); } else fprintf(stderr, "audio unavailable: %s\n", SDL_GetError());
@@ -682,7 +727,14 @@ int main(int argc, char** argv) {    std::string apk, script, inject, dumpDir = 
         }
         while (SDL_PollEvent(&e)) {
             switch (e.type) {
-            case SDL_QUIT: running = false; break;
+            case SDL_QUIT: case SDL_APP_TERMINATING: running = false; break;
+            case SDL_APP_WILLENTERBACKGROUND:
+                releaseAllInput(now);
+                if (!paused) { paused = true; pauseBGM = snd::g_curBGM; snd::pause(pauseBGM); snd::stopCurrent(false); gamePause(); }
+                break;
+            case SDL_APP_DIDENTERFOREGROUND:
+                if (paused) { paused = false; snd::resume(pauseBGM); gameResume(); }
+                break;
             case SDL_WINDOWEVENT:
                 if (e.window.event == SDL_WINDOWEVENT_SIZE_CHANGED || e.window.event == SDL_WINDOWEVENT_RESIZED || e.window.event == SDL_WINDOWEVENT_LEAVE || e.window.event == SDL_WINDOWEVENT_FOCUS_LOST) releaseAllInput(now);
                 if (e.window.event == SDL_WINDOWEVENT_SIZE_CHANGED || e.window.event == SDL_WINDOWEVENT_RESTORED || e.window.event == SDL_WINDOWEVENT_EXPOSED) { if (ren) SDL_RenderSetLogicalSize(ren, gl::fbW, gl::fbH); }   // re-assert letterboxing after any size change
@@ -722,7 +774,9 @@ int main(int argc, char** argv) {    std::string apk, script, inject, dumpDir = 
                 static SDL_FingerID cur = -1; if (e.type == SDL_FINGERDOWN && cur == -1) cur = e.tfinger.fingerId; if (e.tfinger.fingerId != cur) break; if (e.type == SDL_FINGERUP) cur = -1;
                 int ww = 1, wh = 1; SDL_GetWindowSize(win, &ww, &wh); SDL_Event m{}; m.type = e.type == SDL_FINGERDOWN ? SDL_MOUSEBUTTONDOWN : e.type == SDL_FINGERUP ? SDL_MOUSEBUTTONUP : SDL_MOUSEMOTION;
                 int px = (int)(e.tfinger.x * ww), py = (int)(e.tfinger.y * wh);
+#ifdef __ANDROID__
                 { SDL_Rect db{}; if (SDL_GetDisplayBounds(0, &db) == 0 && db.w > ww) { float q = ww / (float)db.w; px = (int)(ww * .5f + (px - ww * .5f) * powf(q, 3.2f)); } }          // this phone reports finger positions across the full display width (cutout included) while the window is narrower: pull them back toward the centre by that ratio
+#endif
 
                 if (m.type == SDL_MOUSEMOTION) { m.motion.x = px; m.motion.y = py; m.motion.xrel = 99; } else { m.button.button = SDL_BUTTON_LEFT; m.button.x = px; m.button.y = py; }
                 SDL_PushEvent(&m); break; }
@@ -743,7 +797,7 @@ int main(int argc, char** argv) {    std::string apk, script, inject, dumpDir = 
 #ifdef __ANDROID__
             Uint64 pc0 = SDL_GetPerformanceCounter(); double dr0 = gl::drawSeconds;
 #endif
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(CC_IOS)
             g_hintsMode = g_inDev == ov::CONTROLLER ? -1 : -2;                                      // a phone shows button hints only for a controller
 #endif
             g_hideTouchUi = !(g_touchUiOn || g_touchUiForce);                                       // a click or a touch brings the on-screen buttons back, a key or a controller hides them (the layout itself never changes)

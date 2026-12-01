@@ -1,6 +1,15 @@
 #!/usr/bin/env bash
 # Builds CaligoChaserDX for iOS (arm64, no-JIT ARMv5TE/Thumb interpreter) and packages an unsigned .ipa for Sideloadly / AltStore / Xcode.
+# Usage: ./ios/build-ios.sh [--icon-from-apk /path/to/CaligoChaser.apk]
 set -euo pipefail
+
+ICON_APK=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --icon-from-apk) ICON_APK="${2:-}"; shift 2 ;;
+        *) echo "Usage: $0 [--icon-from-apk /path/to/CaligoChaser.apk]" >&2; exit 1 ;;
+    esac
+done
 
 cd "$(dirname "$0")/.."
 ROOT="$PWD"
@@ -67,32 +76,17 @@ cp "$B/CaligoChaserDX" "$APP/CaligoChaserDX"
 cp "$ROOT/ios/Info.plist" "$APP/Info.plist"
 printf "APPL????" > "$APP/PkgInfo"
 
-# Generate neutral DX app icons (180x180 and 120x120) if not provided
-python3 - "$APP" <<'PY'
-import struct, sys, zlib, os
-def make_icon(path, size):
-    rows = []
-    for y in range(size):
-        row = bytearray([0])
-        for x in range(size):
-            # Dark navy background with turquoise/gold diagonal accent
-            r, g, b = 10, 22, 44
-            if abs(x - y) < size // 10:
-                r, g, b = 40, 190, 175
-            if x < size // 18 or y < size // 18 or x >= size - size // 18 or y >= size - size // 18:
-                r, g, b = 240, 184, 70
-            row.extend((r, g, b, 255))
-        rows.append(bytes(row))
-    raw = b"".join(rows)
-    def chunk(tag, data):
-        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
-    ihdr = struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)
-    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b"")
-    with open(path, "wb") as f:
-        f.write(png)
-make_icon(os.path.join(sys.argv[1], "AppIcon180.png"), 180)
-make_icon(os.path.join(sys.argv[1], "AppIcon120.png"), 120)
-PY
+# Prepare iOS AppIcons (opaque PNGs: 180x180, 120x120, 152x152)
+# Uses the repo's neutral CC icon by default, or the tinted game icon when --icon-from-apk is passed.
+ICON_SRC="$ROOT/packaging/linux/caligochaserdx.png"
+if [ -n "$ICON_APK" ]; then
+    echo "Extracting icon from APK: $ICON_APK"
+    unzip -p "$ICON_APK" res/drawable-hdpi/icon.png > "$B/apk_icon.png"
+    ICON_SRC="$B/apk_icon.png"
+fi
+sips -z 180 180 -s format png "$ICON_SRC" --out "$APP/AppIcon60x60@3x.png" >/dev/null
+sips -z 120 120 -s format png "$ICON_SRC" --out "$APP/AppIcon60x60@2x.png" >/dev/null
+sips -z 152 152 -s format png "$ICON_SRC" --out "$APP/AppIcon76x76@2x.png" >/dev/null
 
 (cd "$B" && zip -qry "CaligoChaserDX-iOS.ipa" Payload)
 ls -lh "$B/CaligoChaserDX-iOS.ipa"
